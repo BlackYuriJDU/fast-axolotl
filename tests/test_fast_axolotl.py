@@ -482,3 +482,62 @@ class TestErrorPaths:
             indices == [0, 1]
         )  # "a" at 0 is new (not same hash object), "b" at 1 is new, "a" at 2 is duplicate
         assert len(hashes) == 2
+
+
+class TestDelimitedAndTextReaders:
+    """TSV files split on tabs and .txt files give one row per line (#8)."""
+
+    @staticmethod
+    def _rows(path, dataset_type):
+        from fast_axolotl import streaming_dataset_reader
+
+        columns = {}
+        for batch in streaming_dataset_reader(str(path), dataset_type, batch_size=2):
+            for name, values in batch.items():
+                columns.setdefault(name, []).extend(values)
+        return columns
+
+    def test_detect_format_tsv(self):
+        from fast_axolotl import detect_format, list_supported_formats
+
+        assert detect_format("/path/to/data.tsv") == ("tsv", None)
+        assert detect_format("/path/to/data.tsv.gz") == ("tsv", "gzip")
+        assert "tsv" in list_supported_formats()
+
+    @pytest.mark.parametrize("dataset_type", ["auto", "tsv"])
+    def test_tsv_is_split_on_tabs(self, tmp_path, dataset_type):
+        path = tmp_path / "data.tsv"
+        path.write_text("instruction\toutput\nsay hi, please\thi\nadd 1\t2\nnote\t\n")
+
+        columns = self._rows(path, dataset_type)
+
+        assert columns == {
+            "instruction": ["say hi, please", "add 1", "note"],
+            "output": ["hi", 2, None],
+        }
+
+    def test_csv_still_split_on_commas(self, tmp_path):
+        path = tmp_path / "data.csv"
+        path.write_text("a,b\n1,x\n")
+
+        assert self._rows(path, "auto") == {"a": [1], "b": ["x"]}
+
+    @pytest.mark.parametrize("dataset_type", ["auto", "text"])
+    def test_text_gives_one_row_per_line(self, tmp_path, dataset_type):
+        path = tmp_path / "corpus.txt"
+        path.write_text('first line\n{"not": "a record"}\n\nlast line\r\n')
+
+        columns = self._rows(path, dataset_type)
+
+        assert columns == {
+            "text": ["first line", '{"not": "a record"}', "", "last line"],
+        }
+
+    def test_gzipped_text(self, tmp_path):
+        import gzip
+
+        path = tmp_path / "corpus.txt.gz"
+        with gzip.open(path, "wt") as handle:
+            handle.write("one\ntwo\n")
+
+        assert self._rows(path, "auto") == {"text": ["one", "two"]}

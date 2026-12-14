@@ -194,6 +194,7 @@ fn list_supported_formats() -> Vec<&'static str> {
         "arrow",
         "feather",
         "csv",
+        "tsv",
         "json",
         "jsonl",
         "text",
@@ -208,6 +209,8 @@ fn list_supported_formats() -> Vec<&'static str> {
         "jsonl.gz",
         "csv.zst",
         "csv.gz",
+        "tsv.zst",
+        "tsv.gz",
         "text.zst",
         "text.gz",
         // Directory formats
@@ -247,8 +250,10 @@ fn detect_format_and_compression(file_path: &str) -> (&'static str, Option<&'sta
         "arrow"
     } else if base_path.ends_with(".feather") {
         "feather"
-    } else if base_path.ends_with(".csv") || base_path.ends_with(".tsv") {
+    } else if base_path.ends_with(".csv") {
         "csv"
+    } else if base_path.ends_with(".tsv") {
+        "tsv"
     } else if base_path.ends_with(".jsonl") || base_path.ends_with(".ndjson") {
         "jsonl"
     } else if base_path.ends_with(".json") {
@@ -450,11 +455,13 @@ async fn read_dataset_streaming(
             read_arrow_streaming(file_path, compression, batch_size, num_threads).await
         }
         "feather" => read_feather_streaming(file_path, compression, batch_size, num_threads).await,
-        "csv" | "tsv" => read_csv_streaming(file_path, compression, batch_size, num_threads).await,
+        "csv" => read_csv_streaming(file_path, compression, batch_size, num_threads, b',').await,
+        "tsv" => read_csv_streaming(file_path, compression, batch_size, num_threads, b'\t').await,
         "json" => read_json_streaming(file_path, compression, batch_size, num_threads, false).await,
-        "jsonl" | "ndjson" | "text" => {
+        "jsonl" | "ndjson" => {
             read_json_streaming(file_path, compression, batch_size, num_threads, true).await
         }
+        "text" => read_text_streaming(file_path, compression, batch_size).await,
         "hf_dataset" => read_hf_dataset_streaming(file_path, batch_size, num_threads).await,
         _ => Err(format!(
             "Unsupported dataset type: {}. Use list_supported_formats() to see available formats.",
@@ -578,7 +585,7 @@ async fn read_feather_streaming(
 }
 
 // =============================================================================
-// CSV Reader (with compression support)
+// CSV/TSV Reader (with compression support)
 // =============================================================================
 
 async fn read_csv_streaming(
@@ -586,9 +593,12 @@ async fn read_csv_streaming(
     compression: Option<&str>,
     batch_size: usize,
     _num_threads: usize,
+    delimiter: u8,
 ) -> Result<Vec<HashMap<String, Vec<PyObject>>>, FastAxolotlError> {
     let reader = CompressedReader::new(file_path, compression)?;
-    let mut csv_reader = csv::Reader::from_reader(reader);
+    let mut csv_reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .from_reader(reader);
 
     let mut batches = Vec::new();
     let mut current_batch = HashMap::new();
@@ -681,6 +691,51 @@ async fn read_csv_streaming(
 
     if record_count > 0 {
         batches.push(current_batch);
+    }
+
+    Ok(batches)
+}
+
+// =============================================================================
+// Plain Text Reader (with compression support)
+// =============================================================================
+
+/// Read a plain text file into a single `text` column, one row per line,
+/// the layout of Hugging Face's `load_dataset("text")`.
+async fn read_text_streaming(
+    file_path: &str,
+    compression: Option<&str>,
+    batch_size: usize,
+) -> Result<Vec<HashMap<String, Vec<PyObject>>>, FastAxolotlError> {
+    let reader = CompressedReader::new(file_path, compression)?;
+    let mut batches = Vec::new();
+    let mut current: Vec<PyObject> = Vec::new();
+
+    for line in reader.lines() {
+        let line = line?;
+        let line = line.strip_suffix('\r').unwrap_or(&line);
+        let py_object = Python::with_gil(|py| {
+            line.into_pyobject(py)
+                .map(|o| o.into_any().unbind())
+                .unwrap_or_else(|_| py.None().into_any().into_pyobject(py).unwrap().unbind())
+        });
+        current.push(py_object);
+
+        if current.len() >= batch_size {
+            let mut batch = HashMap::new();
+            batch.insert("text".to_string(), std::mem::take(&mut current));
+            batches.push(batch);
+        }
+
+        if current.len().is_multiple_of(1000) {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    if !current.is_empty() {
+        let mut batch = HashMap::new();
+        batch.insert("text".to_string(), current);
+        batches.push(batch);
     }
 
     Ok(batches)
