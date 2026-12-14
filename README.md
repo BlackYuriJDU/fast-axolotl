@@ -6,14 +6,16 @@
 [![Python](https://img.shields.io/pypi/pyversions/fast-axolotl.svg)](https://pypi.org/project/fast-axolotl/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-**Rust extensions for [Axolotl](https://github.com/axolotl-ai-cloud/axolotl) fine-tuning — no OOM on large datasets.** Drop-in acceleration for existing installations, with zero config.
+**Rust extensions for [Axolotl](https://github.com/axolotl-ai-cloud/axolotl) fine-tuning — streaming data loading, parallel hashing and sequence packing in Rust.** Fast, memory-efficient building blocks for Axolotl data pipelines.
+
+> **Status:** fast-axolotl ships as a library of standalone functions you call from your data pipeline. The import-time shim does not yet hook into Axolotl's own code paths (checked against Axolotl 0.22), so importing it alone does not change Axolotl's behaviour ([#2](https://github.com/neul-labs/fast-axolotl/issues/2)).
 
 **Links:** [Website](https://fast-axolotl.neullabs.com) · [Docs](https://docs.neullabs.com/fast-axolotl) · [GitHub](https://github.com/neul-labs/fast-axolotl)
 
 ## Highlights
 
-- **Zero-config acceleration** - Just `import fast_axolotl` before axolotl
-- **77x faster streaming** - Rust-based data loading vs HuggingFace datasets
+- **Standalone Rust functions** - Call streaming, hashing, packing and padding directly from Python
+- **Batched streaming reader** - Memory-efficient Rust data loading for Parquet, Arrow, JSON and CSV (benchmark being reworked: [#5](https://github.com/neul-labs/fast-axolotl/issues/5))
 - **Parallel hashing** - Multi-threaded SHA256 for deduplication
 - **Cross-platform** - Linux, macOS, Windows with Python 3.10-3.13
 
@@ -29,13 +31,11 @@ or
 pip install fast-axolotl
 ```
 
-`fast-axolotl` is also published to [crates.io](https://crates.io/crates/fast-axolotl) as the PyO3 extension module that powers the Python wheel. The Python package above is the intended interface for most users; to build against the Rust crate directly, run `cargo add fast-axolotl`.
-
 ```python
-import fast_axolotl  # Auto-installs acceleration shim
+from fast_axolotl import deduplicate_indices
 
-# Now use axolotl normally - accelerations are active
-import axolotl
+# Multi-threaded SHA256 deduplication of dataset rows
+unique_indices, hashes = deduplicate_indices(rows)
 ```
 
 ## Benchmark Results
@@ -44,18 +44,19 @@ Tested on Linux x86_64, Python 3.11, 16 CPU cores:
 
 | Operation | Data Size | Rust | Python | Speedup |
 |-----------|-----------|------|--------|---------|
-| Streaming Data Loading | 50,000 rows | 0.009s | 0.724s | **77x** |
 | Parallel Hashing (SHA256) | 100,000 rows | 0.027s | 0.052s | **1.9x** |
 | Token Packing | 10,000 sequences | 0.079s | 0.033s | 0.4x* |
 | Batch Padding | 10,000 sequences | 0.200s | 0.105s | 0.5x* |
 
-*Token packing and batch padding show overhead for small datasets due to FFI costs. Performance gains are realized with larger datasets typical in LLM training.
+*Token packing and batch padding show overhead for small datasets due to FFI costs.
+
+The streaming benchmark is being reworked to compare batched iteration on both sides and to measure peak memory on large files ([#5](https://github.com/neul-labs/fast-axolotl/issues/5)).
 
 See [BENCHMARK.md](BENCHMARK.md) for detailed results.
 
 ## Compatibility
 
-All features tested and working:
+Standalone features tested:
 
 | Feature | Status |
 |---------|--------|
@@ -65,7 +66,7 @@ All features tested and working:
 | Token Packing | Tested |
 | Parallel Hashing | Tested |
 | Batch Padding | Tested |
-| Axolotl Integration | Tested |
+| Axolotl Integration | Not yet: Axolotl does not call the shim ([#2](https://github.com/neul-labs/fast-axolotl/issues/2)) |
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for full test results.
 
@@ -166,16 +167,7 @@ maturin develop --release
 
 ## Configuration
 
-Enable features in your Axolotl config:
-
-```yaml
-# Enable Rust streaming for large datasets
-dataset_use_rust_streaming: true
-sequence_len: 32768
-
-# Deduplication uses parallel hashing automatically
-dedupe: true
-```
+Axolotl config integration (for example a `dataset_use_rust_streaming` option, and parallel hashing for `dedupe`) is planned. Axolotl does not read these settings yet ([#2](https://github.com/neul-labs/fast-axolotl/issues/2)); call the functions above directly in the meantime.
 
 ## Development
 
@@ -215,7 +207,7 @@ Fast-Axolotl is part of the Neul Labs accelerators family. Explore the rest of t
 | Project | What it does |
 |---------|--------------|
 | [fast-litellm](https://fast-litellm.neullabs.com) | Drop-in Rust acceleration for LiteLLM. |
-| [fast-langgraph](https://fast-langgraph.neullabs.com) | Rust accelerators for LangGraph — up to 700x faster checkpoints. |
+| [fast-langgraph](https://fast-langgraph.neullabs.com) | Rust accelerators for LangGraph — Rust-backed checkpointing, state updates and caching. |
 | [fast-crewai](https://fast-crewai.neullabs.com) | Drop-in Rust acceleration for CrewAI. |
 | [fastagentic](https://fastagentic.neullabs.com) | Build agents with any framework; ship them with FastAgentic. |
 
